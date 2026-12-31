@@ -11,11 +11,14 @@ This automation system:
 4. Creates PubPub package structure
 5. Imports all content automatically
 
+Evaluator reports and author responses are source-preserving inputs, not drafting prompts. Read [Evaluation Content Integrity](../../docs/EVALUATION_CONTENT_INTEGRITY.md) before publishing: every live import needs a declared source, a `content_integrity_manifest.json`, pre-import verification, and post-import verification against PubPub's stored document.
+
 ## Quick Start
 
 ```python
 from package_assembler import PaperMetadata, EvaluationData, EvaluationPackageData
 from create_package_from_data import EvaluationPackageCreator
+from pathlib import Path
 import conf  # Your credentials
 
 # Define paper and evaluations
@@ -44,7 +47,11 @@ creator = EvaluationPackageCreator(
 )
 
 package_data = EvaluationPackageData(paper=paper, evaluations=evaluations)
-result = creator.create_package(package_data, draft_mode=True)
+result = creator.create_package(
+    package_data,
+    draft_mode=True,
+    output_dir=Path('/private/path/to/package-artifacts'),
+)
 ```
 
 ## Scripts
@@ -166,7 +173,8 @@ See `examples/evaluation_packages/scale_use_heterogeneity/create_package_automat
 Creates:
 1. **PubPub pubs** - Summary + individual evaluations, all connected
 2. **Markdown files** - Saved to output_dir if specified
-3. **Return value** - Dict with pub IDs and slugs
+3. **Content-integrity manifest** - Required in output_dir for every live package creation
+4. **Return value** - Dict with pub IDs and slugs
 
 ## Requirements
 
@@ -174,7 +182,7 @@ Creates:
 pip install pypubpub
 ```
 
-All conversion tools included, no external dependencies needed (except pandoc for Word files).
+The package declares the HTML/Word import dependencies. Pandoc is still needed only when converting Word source files before publication.
 
 ## Documentation
 

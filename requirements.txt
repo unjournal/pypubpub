@@ -1,3 +1,4 @@
+beautifulsoup4>=4.12
 bibtexparser==1.4.1
 certifi==2024.2.2
 charset-normalizer==3.3.2
@@ -11,6 +12,7 @@ pluggy==1.4.0
 pycryptodome==3.20.0
 pyparsing==3.1.2
 pytest==8.1.1
+python-docx>=1.1
 python-slugify==8.0.4
 regex==2024.4.28
 requests==2.31.0

@@ -12,6 +12,7 @@ This is the general-purpose script for any evaluation package.
 """
 
 import sys
+import copy
 import json
 import os
 import tempfile
@@ -26,6 +27,15 @@ from pypubpub.Pubv6 import EvaluationPackage
 
 from package_assembler import PackageAssembler, PaperMetadata, EvaluationData, EvaluationPackageData
 from template_generator import TemplateGenerator
+from content_integrity import (
+    ContentIntegrityError,
+    ContentSource,
+    assert_source_in_html,
+    assert_source_in_text,
+    extract_prosemirror_text,
+    render_source_text_as_html,
+    write_manifest,
+)
 
 
 class EvaluationPackageCreator:
@@ -53,7 +63,6 @@ class EvaluationPackageCreator:
             email=email,
             password=password
         )
-        self.pubhelper.login()
         self.assembler = PackageAssembler()
         self.template_generator = TemplateGenerator()
 
@@ -74,11 +83,55 @@ class EvaluationPackageCreator:
         Returns:
             Dict with created pub IDs and info
         """
+        if output_dir is None:
+            raise ContentIntegrityError(
+                "output_dir is required so this live publication has a durable "
+                "content_integrity_manifest.json."
+            )
+
+        # Complete all source and fidelity checks before creating any PubPub pubs.
+        prepared_evaluations, sources = self.assembler.prepare_evaluations(
+            package_data.evaluations
+        )
+        package_data = copy.copy(package_data)
+        package_data.evaluations = prepared_evaluations
+        paper_info = {
+            'title': package_data.paper.title,
+            'authors': package_data.paper.authors,
+            'doi': package_data.paper.doi,
+            'url': package_data.paper.url,
+            'year': package_data.paper.year,
+        }
+        evaluation_htmls = []
+        for position, (evaluation, source) in enumerate(
+            zip(package_data.evaluations, sources), 1
+        ):
+            evaluation_html = self._generate_evaluation_html(
+                paper_info,
+                evaluation,
+                position,
+                draft_mode,
+            )
+            assert_source_in_html(
+                source,
+                evaluation_html,
+                context=f"Evaluation {position} pre-import",
+            )
+            evaluation_htmls.append(evaluation_html)
+        output_dir = Path(output_dir)
+        manifest_path = write_manifest(
+            output_dir,
+            sources,
+            package_title=package_data.paper.title,
+        )
+        self.pubhelper.login()
+
         print(f"\n{'='*60}")
         print(f"Creating Evaluation Package")
         print(f"Paper: {package_data.paper.title}")
         print(f"Evaluations: {len(package_data.evaluations)}")
         print(f"Mode: {'DRAFT (anonymous)' if draft_mode else 'FINAL (with names)'}")
+        print(f"Content-integrity manifest: {manifest_path}")
         print(f"{'='*60}\n")
 
         # Step 1: Create PubPub package structure first (so we have URLs)
@@ -142,14 +195,6 @@ class EvaluationPackageCreator:
             template_evaluations.append(eval_data)
 
         # Generate summary HTML with hyperlinked evaluator names
-        paper_info = {
-            'title': package_data.paper.title,
-            'authors': package_data.paper.authors,
-            'doi': package_data.paper.doi,
-            'url': package_data.paper.url,
-            'year': package_data.paper.year,
-        }
-
         summary_html = self._generate_summary_html(
             paper_info=paper_info,
             evaluations=template_evaluations,
@@ -167,10 +212,12 @@ class EvaluationPackageCreator:
         print(f"    Summary content imported")
 
         # Import individual evaluations
-        for i, ((pub_id, pub_obj), evaluation) in enumerate(zip(pkg.activePubs, package_data.evaluations), 1):
+        for i, ((pub_id, pub_obj), source, eval_html) in enumerate(
+            zip(pkg.activePubs, sources, evaluation_htmls), 1
+        ):
             print(f"  Importing evaluation {i}...")
-            eval_html = self._generate_evaluation_html(paper_info, evaluation, i, draft_mode)
             self._import_html_via_word(pub_id, eval_html, f'evaluation_{i}.docx')
+            self._verify_pub_source(pub_id, source, f"Evaluation {i} post-import")
             print(f"    Evaluation {i} content imported")
 
         # Step 5: Summary
@@ -195,8 +242,21 @@ class EvaluationPackageCreator:
                 {'id': pub_id, 'slug': pub_obj['slug']}
                 for (pub_id, pub_obj) in pkg.activePubs
             ],
-            'evaluation_links': evaluation_links
+            'evaluation_links': evaluation_links,
+            'content_integrity_manifest': str(manifest_path),
         }
+
+    def _verify_pub_source(
+        self,
+        pub_id: str,
+        source: ContentSource,
+        context: str,
+    ) -> None:
+        """Confirm PubPub's stored ProseMirror document still contains the source."""
+        response = self.pubhelper.get_pub_text(pub_id)
+        document = response.get('doc', response) if isinstance(response, dict) else response
+        published_text = extract_prosemirror_text(document)
+        assert_source_in_text(source, published_text, context=context)
 
     def _generate_summary_html(
         self,
@@ -329,7 +389,9 @@ class EvaluationPackageCreator:
 
         # Review text
         if evaluation.review_text:
-            html += f'<h2>Detailed Review</h2>\n<p>{evaluation.review_text}</p>\n'
+            html += '<h2>Detailed Review</h2>\n'
+            html += render_source_text_as_html(evaluation.review_text)
+            html += '\n'
 
         # Ratings table
         if evaluation.ratings:
@@ -482,6 +544,7 @@ class EvaluationPackageCreator:
             evaluation = EvaluationData(
                 ratings=eval_row.get('ratings', {}),
                 review_text=eval_row.get('written_evaluation'),
+                source_identifier=f"Coda written_evaluation field for evaluation {len(evaluations) + 1}",
                 evaluator_name=eval_row.get('evaluator_name'),
                 evaluator_affiliation=eval_row.get('affiliation'),
                 evaluator_orcid=eval_row.get('orcid'),
@@ -560,7 +623,11 @@ def main():
     parser = argparse.ArgumentParser(description='Create evaluation package in PubPub')
     parser.add_argument('--config', required=True, help='Path to JSON config file')
     parser.add_argument('--draft', action='store_true', help='Draft mode (no evaluator names)')
-    parser.add_argument('--output-dir', help='Directory to save markdown files')
+    parser.add_argument(
+        '--output-dir',
+        required=True,
+        help='Directory for generated artifacts and content_integrity_manifest.json',
+    )
 
     args = parser.parse_args()
 

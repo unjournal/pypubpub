@@ -11,17 +11,32 @@ Assembles complete evaluation packages from various data sources:
 Outputs markdown documents ready for PubPub import.
 """
 
+import copy
 import json
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 from dataclasses import dataclass, field
 
 try:
+    from .content_integrity import (
+        ContentIntegrityError,
+        ContentSource,
+        assert_sourced_excerpt,
+        assert_source_in_text,
+        make_content_source,
+    )
     from .latex_to_markdown import LatexToMarkdownConverter
     from .template_generator import TemplateGenerator
     from .ratings_table_generator import generate_full_evaluation_ratings
 except ImportError:
     # Allow execution when the module is imported outside the package context
+    from content_integrity import (
+        ContentIntegrityError,
+        ContentSource,
+        assert_sourced_excerpt,
+        assert_source_in_text,
+        make_content_source,
+    )
     from latex_to_markdown import LatexToMarkdownConverter
     from template_generator import TemplateGenerator
     from ratings_table_generator import generate_full_evaluation_ratings
@@ -64,6 +79,7 @@ class EvaluationData:
     # Source information
     review_source_type: Optional[str] = None  # 'latex', 'word', 'markdown', 'text'
     review_source_path: Optional[Path] = None
+    source_identifier: Optional[str] = None
 
     def to_dict(self) -> Dict:
         """Convert to dictionary."""
@@ -111,21 +127,8 @@ class PackageAssembler:
         Returns:
             Dict with 'summary' and 'evaluations' list of markdown strings
         """
-        # Process each evaluation's review text
-        processed_evaluations = []
-
-        for i, evaluation in enumerate(package_data.evaluations):
-            eval_dict = evaluation.to_dict()
-
-            # Convert review text if needed
-            if evaluation.review_source_path and evaluation.review_source_type:
-                review_text = self._convert_review(
-                    evaluation.review_source_path,
-                    evaluation.review_source_type
-                )
-                eval_dict['review_text'] = review_text
-
-            processed_evaluations.append(eval_dict)
+        prepared_evaluations, sources = self.prepare_evaluations(package_data.evaluations)
+        processed_evaluations = [evaluation.to_dict() for evaluation in prepared_evaluations]
 
         # Generate package
         package = self.template_generator.generate_complete_package(
@@ -133,6 +136,15 @@ class PackageAssembler:
             evaluations=processed_evaluations,
             manager_summary=package_data.manager_summary
         )
+
+        for position, (evaluation_markdown, source) in enumerate(
+            zip(package['evaluations'], sources), 1
+        ):
+            assert_source_in_text(
+                source,
+                evaluation_markdown,
+                context=f"Evaluation {position} assembled-package verification",
+            )
 
         # Save to files if output directory specified
         if output_dir:
@@ -152,7 +164,67 @@ class PackageAssembler:
 
             print(f"Package saved to {output_dir}")
 
+        package['content_sources'] = sources
         return package
+
+    def prepare_evaluations(
+        self,
+        evaluations: List[EvaluationData],
+    ) -> tuple[List[EvaluationData], List[ContentSource]]:
+        """Resolve declared evaluator sources before any publication work begins.
+
+        A report can come from a file, or from an external source such as Coda
+        only when the caller supplies an explicit source identifier.  This
+        prevents an arbitrary pasted summary from being treated as a review.
+        """
+        prepared: List[EvaluationData] = []
+        sources: List[ContentSource] = []
+
+        for position, evaluation in enumerate(evaluations, 1):
+            prepared_evaluation = copy.copy(evaluation)
+            source_path = evaluation.review_source_path
+
+            if source_path:
+                source_path = Path(source_path)
+                if not source_path.is_file():
+                    raise ContentIntegrityError(
+                        f"Evaluation {position}: source file does not exist: {source_path}"
+                    )
+                source_type = evaluation.review_source_type or self._source_type(source_path)
+                source_bytes = source_path.read_bytes()
+                review_text = self._convert_review(source_path, source_type)
+                source = make_content_source(
+                    review_text,
+                    identifier=str(source_path),
+                    source_path=source_path,
+                    source_bytes=source_bytes,
+                    conversion="none" if source_type in {"markdown", "text"} else f"{source_type}-to-markdown",
+                )
+            elif evaluation.review_text and evaluation.source_identifier:
+                review_text = evaluation.review_text
+                source = make_content_source(
+                    review_text,
+                    identifier=evaluation.source_identifier,
+                    conversion="declared-external-source",
+                )
+            else:
+                raise ContentIntegrityError(
+                    f"Evaluation {position}: provide review_source_path, or review_text with "
+                    "an explicit source_identifier. Do not publish an undeclared pasted summary."
+                )
+
+            prepared_evaluation.review_text = review_text
+            prepared_evaluation.source_identifier = source.identifier
+            if prepared_evaluation.summary:
+                assert_sourced_excerpt(
+                    source,
+                    prepared_evaluation.summary,
+                    context=f"Evaluation {position} summary verification",
+                )
+            prepared.append(prepared_evaluation)
+            sources.append(source)
+
+        return prepared, sources
 
     def assemble_from_coda(
         self,
@@ -178,6 +250,7 @@ class PackageAssembler:
             evaluation = EvaluationData(
                 ratings=eval_row.get('ratings', {}),
                 review_text=eval_row.get('written_evaluation'),
+                source_identifier=f"Coda written_evaluation field for evaluation {len(evaluations) + 1}",
                 evaluator_name=eval_row.get('evaluator_name'),
                 evaluator_affiliation=eval_row.get('affiliation'),
                 evaluator_orcid=eval_row.get('orcid'),
@@ -287,6 +360,19 @@ class PackageAssembler:
             )
         else:
             raise ValueError(f"Unknown file type: {file_type}")
+
+    @staticmethod
+    def _source_type(file_path: Path) -> str:
+        suffix = file_path.suffix.lower()
+        if suffix == '.tex':
+            return 'latex'
+        if suffix in {'.md', '.markdown'}:
+            return 'markdown'
+        if suffix in {'.txt', '.text'}:
+            return 'text'
+        if suffix in {'.doc', '.docx'}:
+            return 'word'
+        raise ContentIntegrityError(f"Unsupported evaluation source format: {file_path}")
 
 
 def main():
