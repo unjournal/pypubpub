@@ -32,6 +32,7 @@ from datetime import datetime
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 try:
+    from pubpub_automation.evaluator_consent import assert_not_revealed, may_be_named
     from pubpub_automation.content_integrity import (
         ContentIntegrityError,
         ContentSource,
@@ -45,6 +46,7 @@ try:
 except ImportError:
     # Support direct execution as ``python scripts/add_evaluation_to_package.py``.
     sys.path.insert(0, str(Path(__file__).parent / "pubpub_automation"))
+    from evaluator_consent import assert_not_revealed, may_be_named
     from content_integrity import (
         ContentIntegrityError,
         ContentSource,
@@ -173,7 +175,7 @@ def normalize_orcid(value):
 def public_evaluator(evaluator):
     """Use the same opt-in for generated HTML, slug, title and attribution."""
     name = (evaluator.get("name") or "").strip()
-    if evaluator.get("is_public") is not True or not name or name.casefold() == "anonymous":
+    if not may_be_named(name, evaluator.get("is_public")):
         return {}
     verified = normalize_orcid(evaluator.get("verified_orcid"))
     supplied = normalize_orcid(evaluator.get("orcid"))
@@ -261,6 +263,17 @@ def generate_evaluation_html(config: dict, eval_text: str) -> str:
     return html
 
 
+def assert_config_respects_consent(config: dict, eval_html: str) -> None:
+    """Stop if the text, title, slug or description names a withheld evaluator."""
+    if public_evaluator(config.get('evaluator', {})):
+        return
+    assert_not_revealed(
+        config.get('evaluator_number', 1),
+        [config.get('evaluator', {}).get('name')],
+        [eval_html, config.get('title'), config.get('slug'), config.get('description')],
+    )
+
+
 def verify_imported_source(pubhelper: Pubshelper_v6, pub_id: str, source: ContentSource) -> None:
     """Check the PubPub document after import, before the pub is released."""
     response = pubhelper.get_pub_text(pub_id)
@@ -332,6 +345,7 @@ def main():
     eval_text = source.rendered_text
     eval_html = generate_evaluation_html(config, eval_text)
     assert_source_in_html(source, eval_html, context="Pre-import evaluation verification")
+    assert_config_respects_consent(config, eval_html)
 
     manifest_dir = Path(config.get('content_integrity_output_dir', Path(args.config).parent))
     manifest_path = write_manifest(

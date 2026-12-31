@@ -289,7 +289,8 @@ def generate_full_evaluation_ratings(
     # Main ratings table
     ratings_table = generator.generate_ratings_table(
         evaluator_data['ratings'],
-        evaluator_name=evaluator_data.get('name'),
+        # Named only with recorded agreement
+        evaluator_name=evaluator_data.get('name') if evaluator_data.get('is_public') is True else None,
         include_descriptions=include_descriptions
     )
     sections.append(ratings_table)

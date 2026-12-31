@@ -17,6 +17,11 @@ Usage:
 
     # List available papers
     python create_packages_from_coda.py --list
+
+    # Final version, naming only evaluators who agreed to be named
+    python create_packages_from_coda.py --papers "Climate Change" --final --signed "Jane Doe"
+
+Without --signed, and always in draft mode, everyone is "Evaluator N".
 """
 
 import os
@@ -31,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from fetch_ratings import CodaRatingsFetcher, generate_ratings_table_for_paper
+from pubpub_automation.evaluator_consent import assert_not_revealed, is_signed
 
 load_dotenv()
 
@@ -42,21 +48,6 @@ class PackageConfig:
     draft_mode: bool = True
     include_journal_tiers: bool = True
     anonymous_evaluators: bool = True
-
-
-def _norm_name(name: Optional[str]) -> str:
-    return " ".join((name or "").split()).casefold()
-
-
-def is_signed(evaluator_name: Optional[str], signed_evaluators: Optional[List[str]]) -> bool:
-    """An evaluator is named only if explicitly listed as having chosen to sign.
-
-    The Coda form's name field is filled for every evaluator, including those
-    who chose anonymity, so a non-empty name must never be read as consent.
-    """
-    if not evaluator_name or not signed_evaluators:
-        return False
-    return _norm_name(evaluator_name) in {_norm_name(n) for n in signed_evaluators}
 
 
 class CodaToPubPubCreator:
@@ -128,11 +119,8 @@ class CodaToPubPubCreator:
             'paper_name': evals[0]['paper_name'],
             'paper_link': evals[0].get('paper_link'),
             'evaluation_count': len(evals),
-            'evaluators': [
-                e['evaluator_name'] or e['evaluator_code'] or 'Anonymous'
-                for e in evals
-            ],
-            'has_public_evaluators': any(e['evaluator_name'] for e in evals)
+            # Counts only: a filled name field does not show agreement to be named
+            'names_on_file': sum(bool(e['evaluator_name']) for e in evals)
         }
 
     def generate_ratings_table(
@@ -209,14 +197,15 @@ class CodaToPubPubCreator:
             paper_name: Paper name in Coda (partial match)
             draft_mode: If True, use anonymous evaluators
             evaluation_manager_id: PubPub user ID for evaluation manager
+            signed_evaluators: Names of evaluators who agreed to be named, by typing
+                their name into the hosted evaluation form or by telling us directly
 
         Returns:
             Dict with created pub info
         """
         from pypubpub.Pubv6 import EvaluationPackage
-        from pubpub_automation.package_assembler import (
-            PaperMetadata, EvaluationData, EvaluationPackageData
-        )
+        from pubpub_automation.template_generator import TemplateGenerator
+        from pubpub_automation.markdown_to_prosemirror import markdown_to_prosemirror
 
         # Fetch evaluations from Coda
         evaluations = self.coda_fetcher.get_evaluations_for_paper(paper_name)
@@ -232,33 +221,34 @@ class CodaToPubPubCreator:
         print(f"Mode: {'DRAFT' if draft_mode else 'FINAL'}")
         print(f"{'='*60}\n")
 
-        # Build evaluation configs
+        # Build evaluation configs and template entries from the same decision
         eval_configs = []
-        eval_data_list = []
+        template_evaluations = []
 
         for i, eval_data in enumerate(evaluations, 1):
             evaluator_name = eval_data['evaluator_name']
-            evaluator_code = eval_data['evaluator_code']
 
             # Names appear only in final mode AND only for evaluators
-            # explicitly listed as signed. A filled name field is not consent.
+            # explicitly listed as having agreed. A filled Coda name field is
+            # not agreement: that table does not record where the name came from.
             named = (not draft_mode) and is_signed(evaluator_name, signed_evaluators)
-            if named:
-                eval_configs.append({'author': {'name': evaluator_name}})
-            else:
-                eval_configs.append({})
+            eval_configs.append({'author': {'name': evaluator_name}} if named else {})
+            if evaluator_name and not is_signed(evaluator_name, signed_evaluators):
+                print(f"  CHECK: Evaluator {i} has an entry in the name field but no "
+                      "confirmed agreement to be named. Left as "
+                      f"'Evaluator {i}'.")
 
-            # Build EvaluationData for content generation
-            eval_data_obj = EvaluationData(
-                ratings=eval_data['ratings'],
-                review_text=eval_data.get('summary', ''),
-                evaluator_name=evaluator_name if named else None,
-                is_public=named
-            )
-            eval_data_list.append(eval_data_obj)
-
-        # Create PubPub package structure
-        print("Creating PubPub package structure...")
+            comments = eval_data.get('comments') or {}
+            template_evaluations.append({
+                'name': evaluator_name if named else f"Evaluator {i}",
+                'is_public': named,
+                'ratings': eval_data['ratings'],
+                'review_text': eval_data.get('summary', ''),
+                'comments': "\n\n".join(
+                    f"**{criterion.replace('_', ' ').title()}:** {comment}"
+                    for criterion, comment in comments.items() if comment
+                ) or None,
+            })
 
         # Try to extract DOI from link
         doi = None
@@ -276,6 +266,28 @@ class CodaToPubPubCreator:
         print(f"  Link: {paper_link}")
         print(f"  DOI: {doi or 'None (using URL/title)'}")
 
+        # Build and check all content before creating any pub.
+        paper_info = {
+            'title': actual_paper_name,
+            'url': paper_link,
+            'doi': doi,
+        }
+        package_content = TemplateGenerator().generate_complete_package(
+            paper_info=paper_info,
+            evaluations=template_evaluations,
+            manager_summary=None  # Can be added later
+        )
+        generated = [package_content['summary'], *package_content['evaluations']]
+        for i, eval_data in enumerate(evaluations, 1):
+            signed = is_signed(eval_data['evaluator_name'], signed_evaluators)
+            # Codes are never published, unless the evaluator chose to sign with one
+            code = eval_data['evaluator_code']
+            withheld = [] if is_signed(code, signed_evaluators) else [code]
+            if not signed:
+                withheld.append(eval_data['evaluator_name'])
+            assert_not_revealed(i, withheld, generated)
+
+        print("Creating PubPub package structure...")
         pkg = EvaluationPackage(
             doi=doi,
             url=paper_link,
@@ -292,49 +304,6 @@ class CodaToPubPubCreator:
         print(f"  Created summary pub: {pkg.eval_summ_pub['slug']}")
         for i, (pub_id, pub_obj) in enumerate(pkg.activePubs, 1):
             print(f"  Created evaluation {i} pub: {pub_obj['slug']}")
-
-        # Use TemplateGenerator to create properly formatted content
-        print("\nGenerating content using templates...")
-        from pubpub_automation.template_generator import TemplateGenerator
-        from pubpub_automation.markdown_to_prosemirror import markdown_to_prosemirror
-
-        template_gen = TemplateGenerator()
-
-        # Build paper_info dict for template generator
-        paper_info = {
-            'title': actual_paper_name,
-            'url': paper_link,
-            'doi': doi,
-        }
-
-        # Build evaluations list for template generator
-        eval_data_for_template = []
-        for i, eval_data in enumerate(evaluations, 1):
-            eval_entry = {
-                'name': eval_data['evaluator_name'] or f"Evaluator {i}",
-                'is_public': not draft_mode and bool(eval_data['evaluator_name']),
-                'ratings': eval_data['ratings'],
-                'review_text': eval_data.get('summary', ''),
-                'comments': None,  # Combine comments if available
-            }
-
-            # Combine rating comments into additional comments
-            comments = eval_data.get('comments', {})
-            comment_parts = []
-            for criterion, comment in comments.items():
-                if comment:
-                    comment_parts.append(f"**{criterion.replace('_', ' ').title()}:** {comment}")
-            if comment_parts:
-                eval_entry['comments'] = "\n\n".join(comment_parts)
-
-            eval_data_for_template.append(eval_entry)
-
-        # Generate complete package using template generator
-        package_content = template_gen.generate_complete_package(
-            paper_info=paper_info,
-            evaluations=eval_data_for_template,
-            manager_summary=None  # Can be added later
-        )
 
         # Import summary content
         print("Importing summary content...")
@@ -484,7 +453,8 @@ def main():
     )
     parser.add_argument(
         '--signed', nargs='+', default=[], metavar='NAME',
-        help='Evaluators who chose to sign (exact names). Everyone else stays anonymous.'
+        help='Evaluators who agreed to be named: they typed their name into the hosted '
+             'evaluation form, or told us directly. Everyone else stays anonymous.'
     )
     parser.add_argument(
         '--anonymous', action='store_true',
@@ -511,10 +481,9 @@ def main():
         for paper in papers:
             info = creator.get_paper_info(paper)
             eval_count = info.get('evaluation_count', 0)
-            evaluators = info.get('evaluators', [])
             print(f"\n{paper}")
             print(f"  Evaluations: {eval_count}")
-            print(f"  Evaluators: {', '.join(evaluators[:3])}{'...' if len(evaluators) > 3 else ''}")
+            print(f"  Name field filled: {info.get('names_on_file', 0)} (not proof of agreement to be named)")
         return
 
     # Get papers to process

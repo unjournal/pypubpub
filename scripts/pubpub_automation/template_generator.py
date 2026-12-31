@@ -9,6 +9,11 @@ Uses HTML tables for proper rendering in PubPub.
 from typing import Dict, List, Optional
 from datetime import datetime
 
+try:
+    from .evaluator_consent import public_evaluation, public_evaluations
+except ImportError:
+    from evaluator_consent import public_evaluation, public_evaluations
+
 
 class TemplateGenerator:
     """Generates formatted templates for evaluation packages."""
@@ -57,6 +62,7 @@ class TemplateGenerator:
 
     def _generate_summary_table(self, evaluations: List[Dict]) -> str:
         """Generate the summary table with overall assessment and journal tier."""
+        evaluations = public_evaluations(evaluations)
         rows = ['<table>']
 
         # Header row
@@ -91,6 +97,7 @@ class TemplateGenerator:
         - Row 2: Rating category | Rating (0-100) | 90% CI | Comments | Rating (0-100) | ...
         """
         num_evals = len(evaluations)
+        evaluations = public_evaluations(evaluations)
         rows = ['<table>']
 
         # Header row 1: Evaluator names
@@ -148,6 +155,7 @@ class TemplateGenerator:
         num_evals = len(evaluations)
         total_cols = 1 + (num_evals * 3)  # First col + 3 cols per evaluator (tier, CI, comments)
 
+        evaluations = public_evaluations(evaluations)
         rows = ['<table>']
 
         # Header row 1: Evaluator names
@@ -211,6 +219,7 @@ class TemplateGenerator:
 
     def _generate_claims_table(self, evaluations: List[Dict]) -> str:
         """Generate the claims identification and assessment table."""
+        evaluations = public_evaluations(evaluations)
         rows = ['<table>']
 
         # Header row
@@ -261,6 +270,7 @@ class TemplateGenerator:
         Returns:
             Formatted content for evaluation summary page
         """
+        evaluations = public_evaluations(evaluations)
         sections = []
         title = paper_info.get('title', 'Untitled Paper')
         num_evals = len(evaluations)
@@ -375,6 +385,7 @@ class TemplateGenerator:
         Returns:
             Formatted content for individual evaluation
         """
+        evaluation_data = public_evaluation(evaluation_data, evaluation_number)
         sections = []
         paper_title = paper_info.get('title', 'Untitled Paper')
         evaluator_name = evaluation_data.get('name', 'Anonymous')

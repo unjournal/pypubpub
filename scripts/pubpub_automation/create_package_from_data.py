@@ -27,6 +27,7 @@ from pypubpub.Pubv6 import EvaluationPackage
 
 from package_assembler import PackageAssembler, PaperMetadata, EvaluationData, EvaluationPackageData
 from template_generator import TemplateGenerator
+from evaluator_consent import assert_not_revealed, may_be_named, public_evaluations
 from content_integrity import (
     ContentIntegrityError,
     ContentSource,
@@ -118,6 +119,16 @@ class EvaluationPackageCreator:
                 context=f"Evaluation {position} pre-import",
             )
             evaluation_htmls.append(evaluation_html)
+        # Stop before creating any pub if the text itself names someone who did not agree.
+        for position, evaluation in enumerate(package_data.evaluations, 1):
+            if not may_be_named(evaluation.evaluator_name, evaluation.is_public):
+                assert_not_revealed(
+                    position,
+                    [evaluation.evaluator_name],
+                    evaluation_htmls
+                    + [e.summary for e in package_data.evaluations]
+                    + [package_data.manager_summary],
+                )
         output_dir = Path(output_dir)
         manifest_path = write_manifest(
             output_dir,
@@ -141,7 +152,7 @@ class EvaluationPackageCreator:
         eval_configs = []
         for i, evaluation in enumerate(package_data.evaluations):
             # In draft mode or if not public, don't add author info yet
-            if draft_mode or not evaluation.is_public:
+            if draft_mode or not may_be_named(evaluation.evaluator_name, evaluation.is_public):
                 eval_configs.append({})  # Empty placeholder
             else:
                 # In final mode with public evaluator, add attribution
@@ -187,8 +198,10 @@ class EvaluationPackageCreator:
         # Build evaluation data for template generator
         template_evaluations = []
         for i, evaluation in enumerate(package_data.evaluations):
+            named = not draft_mode and may_be_named(evaluation.evaluator_name, evaluation.is_public)
             eval_data = {
-                'name': evaluation.evaluator_name if (not draft_mode and evaluation.is_public) else f'Evaluator {i+1}',
+                'name': evaluation.evaluator_name if named else f'Evaluator {i+1}',
+                'is_public': named,
                 'ratings': evaluation.ratings or {},
                 'summary': evaluation.summary or '',
             }
@@ -267,6 +280,7 @@ class EvaluationPackageCreator:
     ) -> str:
         """Generate evaluation summary HTML with proper table formatting."""
         # Use template generator to get markdown then convert key sections to HTML
+        evaluations = public_evaluations(evaluations)
         title = paper_info.get('title', 'Untitled Paper')
         num_evals = len(evaluations)
         plural = 's' if num_evals != 1 else ''
@@ -369,7 +383,8 @@ class EvaluationPackageCreator:
     ) -> str:
         """Generate individual evaluation HTML."""
         title = paper_info.get('title', 'Untitled Paper')
-        name = evaluation.evaluator_name if (not draft_mode and evaluation.is_public) else f'Evaluator {eval_number}'
+        named = not draft_mode and may_be_named(evaluation.evaluator_name, evaluation.is_public)
+        name = evaluation.evaluator_name if named else f'Evaluator {eval_number}'
 
         html = f'''<!DOCTYPE html>
 <html>
@@ -378,9 +393,9 @@ class EvaluationPackageCreator:
 <h1>Evaluation {eval_number} of "{title}"</h1>
 <p><strong>Evaluator:</strong> {name}</p>
 '''
-        if evaluation.evaluator_affiliation and not draft_mode and evaluation.is_public:
+        if evaluation.evaluator_affiliation and named:
             html += f'<p><strong>Affiliation:</strong> {evaluation.evaluator_affiliation}</p>\n'
-        if evaluation.evaluator_orcid and not draft_mode and evaluation.is_public:
+        if evaluation.evaluator_orcid and named:
             html += f'<p><strong>ORCID:</strong> <a href="https://orcid.org/{evaluation.evaluator_orcid}">{evaluation.evaluator_orcid}</a></p>\n'
 
         # Summary

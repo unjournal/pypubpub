@@ -128,18 +128,21 @@ def convert_inline_markdown(text: str) -> str:
     return text
 
 
-def generate_evaluation_html(paper_name: str, output_path: str = None) -> str:
+def generate_evaluation_html(paper_name: str, output_path: str = None, signed_evaluators=None) -> str:
     """
     Generate HTML file for a paper's evaluation summary.
 
     Args:
         paper_name: Name of the paper (partial match)
         output_path: Path to save HTML file (optional)
+        signed_evaluators: Names of evaluators who agreed to be named; everyone
+            else is shown as "Evaluator N"
 
     Returns:
         HTML content string
     """
     from scripts.coda_integration.fetch_ratings import CodaRatingsFetcher
+    from scripts.pubpub_automation.evaluator_consent import assert_not_revealed, is_signed
     from scripts.pubpub_automation.template_generator import TemplateGenerator
 
     # Fetch data
@@ -158,9 +161,11 @@ def generate_evaluation_html(paper_name: str, output_path: str = None) -> str:
 
     # Build evaluations list
     evaluations = []
-    for e in evals:
+    for i, e in enumerate(evals, 1):
+        named = is_signed(e['evaluator_name'], signed_evaluators)
         evaluations.append({
-            'name': e['evaluator_name'] or e['evaluator_code'] or 'Anonymous',
+            'name': e['evaluator_name'] if named else f'Evaluator {i}',
+            'is_public': named,
             'ratings': e['ratings'],
             'summary': e['summary'] or '*[Summary to be added]*'
         })
@@ -171,6 +176,11 @@ def generate_evaluation_html(paper_name: str, output_path: str = None) -> str:
         paper_info=paper_info,
         evaluations=evaluations
     )
+
+    for i, (e, shown) in enumerate(zip(evals, evaluations), 1):
+        code = e['evaluator_code']
+        withheld = ([] if is_signed(code, signed_evaluators) else [code]) + ([] if shown['is_public'] else [e['evaluator_name']])
+        assert_not_revealed(i, withheld, [markdown])
 
     # Convert to HTML
     html = generate_html_for_pubpub(markdown, title=f"Evaluation Summary: {paper_info['title']}")
@@ -188,9 +198,12 @@ def main():
     parser.add_argument('--paper', '-p', required=True, help='Paper name (partial match)')
     parser.add_argument('--output', '-o', default='evaluation_summary.html', help='Output file path')
 
+    parser.add_argument('--signed', nargs='+', default=[], metavar='NAME',
+                        help='Evaluators who agreed to be named; everyone else stays anonymous')
+
     args = parser.parse_args()
 
-    html = generate_evaluation_html(args.paper, args.output)
+    html = generate_evaluation_html(args.paper, args.output, args.signed)
     print(f"\nGenerated {len(html)} characters of HTML")
     print(f"\nTo import into PubPub:")
     print(f"1. Open the pub in PubPub editor")

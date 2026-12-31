@@ -292,13 +292,9 @@ class CodaRatingsFetcher:
 
         result = {}
         for i, eval_data in enumerate(evaluations, 1):
-            # Use evaluator name if public, otherwise use code or number
-            evaluator_id = (
-                eval_data['evaluator_name']
-                or eval_data['evaluator_code']
-                or f"Evaluator {i}"
-            )
-            result[evaluator_id] = eval_data['ratings']
+            # Always numbered: this table does not record agreement to be named,
+            # and codes are pseudonyms
+            result[f"Evaluator {i}"] = eval_data['ratings']
 
         return result
 
@@ -397,8 +393,8 @@ def main():
         print("=" * 60)
 
         evals = fetcher.get_evaluations_for_paper(test_paper)
-        for e in evals:
-            print(f"\nEvaluator: {e['evaluator_name'] or e['evaluator_code'] or 'Anonymous'}")
+        for i, e in enumerate(evals, 1):
+            print(f"\nEvaluator {i}")
             print(f"Ratings:")
             for criterion, rating in e['ratings'].items():
                 print(f"  {criterion}: {rating}")

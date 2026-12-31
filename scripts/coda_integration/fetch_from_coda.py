@@ -215,7 +215,7 @@ def prepare_for_pubpub(public_data: List[Dict], sensitive_data: Dict) -> List[Di
 
         # For FINAL packages: add real name if they want identification
         final_eval = dict(draft_eval)
-        if sensitive["wants_public_id"]:
+        if sensitive["wants_public_id"] is True:
             final_eval["name"] = sensitive["evaluator_name"]
             final_eval["identified"] = True
 

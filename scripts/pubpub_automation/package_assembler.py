@@ -25,6 +25,7 @@ try:
         assert_source_in_text,
         make_content_source,
     )
+    from .evaluator_consent import assert_not_revealed, may_be_named
     from .latex_to_markdown import LatexToMarkdownConverter
     from .template_generator import TemplateGenerator
     from .ratings_table_generator import generate_full_evaluation_ratings
@@ -37,6 +38,7 @@ except ImportError:
         assert_source_in_text,
         make_content_source,
     )
+    from evaluator_consent import assert_not_revealed, may_be_named
     from latex_to_markdown import LatexToMarkdownConverter
     from template_generator import TemplateGenerator
     from ratings_table_generator import generate_full_evaluation_ratings
@@ -220,6 +222,12 @@ class PackageAssembler:
                     source,
                     prepared_evaluation.summary,
                     context=f"Evaluation {position} summary verification",
+                )
+            if not may_be_named(evaluation.evaluator_name, evaluation.is_public):
+                assert_not_revealed(
+                    position,
+                    [evaluation.evaluator_name],
+                    [review_text, prepared_evaluation.summary, evaluation.comments],
                 )
             prepared.append(prepared_evaluation)
             sources.append(source)

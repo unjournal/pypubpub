@@ -251,6 +251,8 @@ jobs:
 
 ## FAQ
 
+**Naming evaluators.** An evaluator is named only if they agreed to it. Typing their name into The Unjournal's hosted evaluation form is agreement; so is telling us directly. A name in a Coda row, email or file is not, because it doesn't show where it came from. Record agreement as `is_public=True` (or `--signed "Name"` for the Coda scripts). Everything else, and every draft, shows "Evaluator N". Scripts stop before creating anything if a withheld full name or code appears in the text; they can't detect surnames alone or indirect clues, so read the text too. The rule lives in `scripts/pubpub_automation/evaluator_consent.py`.
+
 ### Q: What if an evaluator wants to remain anonymous?
 
 A: In the draft phase, we use their pseudonym/hash code. In the final phase, we still use the pseudonym unless they explicitly checked "wants_public_id".
